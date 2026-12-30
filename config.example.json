@@ -1,0 +1,151 @@
+{
+  "bind": "127.0.0.1",
+  "port": 8787,
+  "allowed_hosts": ["127.0.0.1", "localhost"],
+  "data_dir": "~/.config/gev-assistant",
+  "log_contents": false,
+  "gev": {
+    "checkout": "/Users/you/gods-eye-view",
+    "api_base": "http://127.0.0.1:4173",
+    "node": "node"
+  },
+  "routing": {
+    "complex_target": "chatgpt",
+    "second_opinion_target": "chatgpt",
+    "complex_min_chars": 400,
+    "complex_min_words": 80
+  },
+  "home": {
+    "label": "HOME_PLACEHOLDER",
+    "latitude": null,
+    "longitude": null,
+    "radius_miles": 20
+  },
+  "alerts": {
+    "nws_state_area": "TX",
+    "nws_state_label": "Texas",
+    "nws_local_zones": ["XXC001", "XXC002"],
+    "nws_local_label": "example local zones"
+  },
+  "privacy": {
+    "allow_private_cloud": false,
+    "allow_private": {
+      "grok": false,
+      "third": false,
+      "chatgpt": false,
+      "grok_bot": false
+    }
+  },
+  "tools": {
+    "allowlist": [
+      "get_earthquakes",
+      "get_active_fires",
+      "get_recent_launches",
+      "aircraft_in_area",
+      "find_aircraft",
+      "get_aircraft_track",
+      "get_aircraft_info",
+      "vessels_in_area",
+      "find_vessel",
+      "get_vessel_track",
+      "next_satellite_pass",
+      "satellites_overhead",
+      "get_traffic_flow",
+      "find_submarine_cables",
+      "find_infrastructure",
+      "get_cyclones",
+      "get_fire_perimeters",
+      "get_terrain_height",
+      "find_military_installations",
+      "get_map_features",
+      "situation_brief",
+        "military_awareness",
+        "echo_note",
+        "get_news",
+        "show_on_map",
+        "get_power_outages",
+        "get_internet_outages",
+        "get_cyber_advisories",
+        "get_cloudflare_radar",
+        "get_local_dispatch",
+        "get_nws_alerts",
+        "get_ipaws_archive"
+    ],
+    "private_tools": ["find_cctv_cameras", "find_alpr_cameras", "get_cctv_snapshot"],
+    "max_rounds": 6,
+    "max_result_chars": 8000,
+    "timeout_ms": 15000,
+    "cache_ttl_ms": 30000,
+    "modules_dir": "./tools/modules"
+  },
+  "models": {
+    "local": {
+      "enabled": true,
+      "kind": "openai_compatible",
+      "base_url": "http://127.0.0.1:8081/v1",
+      "model": "qwen4-ud-iq2xxs",
+      "timeout_ms": 120000,
+      "thinking": {
+        "strategy": "both",
+        "enable_thinking_key": "enable_thinking",
+        "reasoning_effort_on": "medium",
+        "reasoning_effort_off": "none"
+      }
+    },
+    "grok": {
+      "enabled": false,
+      "kind": "openai_compatible",
+      "base_url": "https://api.x.ai/v1",
+      "model": "grok-4",
+      "api_key_env": "XAI_API_KEY",
+      "monthly_spend_cap_usd": 5,
+      "input_usd_per_million": 3,
+      "output_usd_per_million": 15,
+      "timeout_ms": 120000
+    },
+    "third": {
+      "enabled": false,
+      "kind": "openai_compatible",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4.1",
+      "api_key_env": "THIRD_MODEL_API_KEY",
+      "monthly_spend_cap_usd": 5,
+      "input_usd_per_million": 2,
+      "output_usd_per_million": 8,
+      "timeout_ms": 120000
+    },
+    "chatgpt": {
+      "enabled": false,
+      "kind": "chatgpt_plan",
+      "preferred_model": "gpt-6.3-astra",
+      "auth_issuer": "https://auth.openai.com",
+      "api_base": "https://api.openai.com/v1",
+      "redirect_path": "/auth/callback",
+      "agent_name": "gev-assistant",
+      "timeout_ms": 120000
+    }
+  },
+  "grok_bot": {
+    "enabled": false,
+    "webhook_url_env": "GROK_BOT_WEBHOOK_URL",
+    "webhook_key_env": "GROK_BOT_WEBHOOK_KEY",
+    "wait_ms": 45000,
+    "request_ttl_ms": 600000,
+    "max_context_messages": 8,
+    "max_context_chars": 4000,
+    "max_reply_chars": 8000,
+    "max_progress_chars": 500,
+    "max_runs_per_hour": 30,
+    "webhook_timeout_ms": 15000,
+    "reply": {
+      "enabled": false,
+      "bind": "127.0.0.1",
+      "port": 8791,
+      "path": "/mcp",
+      "token_env": "GROK_BOT_REPLY_TOKEN",
+      "allowed_hosts": ["127.0.0.1", "localhost"],
+      "max_tool_calls_per_request": 8,
+      "max_tool_calls_per_minute": 30
+    }
+  }
+}

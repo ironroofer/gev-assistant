@@ -1,0 +1,14 @@
+node_modules/
+config.json
+data/*
+!data/county-centroids.json
+*.log
+.DS_Store
+.env
+.env.*
+credentials*.json
+relay/relay.json
+relay/token
+relay/*.key
+relay/*.crt
+relay/*.pem

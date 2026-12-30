@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <link rel="icon" href="data:,">
+  <title>Home assistant</title>
+  <style>
+    :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; background: #0f1419; color: #e7ecf1; }
+    main { max-width: 720px; margin: 0 auto; padding: 16px; min-height: 100dvh; display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; }
+    h1 { font-size: 1.2rem; margin: 8px 0; }
+    #log { flex: 1; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+    .msg { padding: 10px 12px; border-radius: 12px; line-height: 1.4; white-space: pre-wrap; }
+    .user { background: #1f6feb; align-self: flex-end; max-width: 90%; }
+    .bot { background: #1c242d; align-self: flex-start; max-width: 95%; }
+    .meta { font-size: 0.85rem; opacity: 0.8; margin-top: 6px; }
+    form { display: flex; gap: 8px; position: sticky; bottom: 0; padding-bottom: env(safe-area-inset-bottom); background: #0f1419; }
+    textarea { flex: 1; min-height: 48px; font-size: 16px; border-radius: 12px; border: 0; padding: 10px; }
+    button, select { font-size: 16px; border: 0; border-radius: 12px; padding: 10px 12px; min-height: 44px; }
+    button:disabled { opacity: 0.6; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    label { font-size: 1rem; display: flex; align-items: center; gap: 6px; }
+    input[type="checkbox"] { width: 20px; height: 20px; }
+    #state { padding: 10px 12px; border-radius: 12px; background: #1c242d; }
+    #state.connected { background: #1f3d2a; }
+    #grok { background: #3d4f6f; color: #e7ecf1; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Home assistant</h1>
+    <p><a href="/console" style="color:#9ecbff">Open the map console</a></p>
+    <div id="state">Local assistant</div>
+    <div class="row">
+      <label>Route
+        <select id="route">
+          <option value="auto">auto</option>
+          <option value="local">local</option>
+          <option value="complex">complex</option>
+          <option value="second_opinion">second opinion</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="speech"> spoken style</label>
+      <label><input type="checkbox" id="priv"> private</label>
+      <button id="grok" type="button">Connect to Grok Bot</button>
+    </div>
+    <div id="log"></div>
+    <form id="form">
+      <textarea id="text" placeholder="Ask something" required></textarea>
+      <button id="send" type="submit">Send</button>
+    </form>
+  </main>
+  <script>
+    const conversationId = localStorage.getItem("cid") || crypto.randomUUID();
+    localStorage.setItem("cid", conversationId);
+    const log = document.getElementById("log");
+    const form = document.getElementById("form");
+    const send = document.getElementById("send");
+    const grokButton = document.getElementById("grok");
+    const state = document.getElementById("state");
+    const token = new URLSearchParams(location.search).get("token") || localStorage.getItem("token") || "";
+    if (token) localStorage.setItem("token", token);
+    let connected = false;
+    let shown = 0;
+    let pollTimer = 0;
+
+    function headers() {
+      const out = { "content-type": "application/json" };
+      if (token) out.authorization = "Bearer " + token;
+      return out;
+    }
+
+    function add(role, text, meta) {
+      const div = document.createElement("div");
+      div.className = "msg " + role;
+      div.textContent = text;
+      if (meta) {
+        const m = document.createElement("div");
+        m.className = "meta";
+        m.textContent = meta;
+        div.appendChild(m);
+      }
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+      return div;
+    }
+
+    function describe(meta) {
+      const who = meta.adapter
+        ? (meta.adapter + (meta.model ? " / " + meta.model : ""))
+        : "no model";
+      const fallback = meta.fallback ? " · fell back from " + meta.fallback.from : "";
+      const runs = meta.grok_bot_runs
+        ? " · Grok Bot " + meta.grok_bot_runs.used + " of " + meta.grok_bot_runs.limit + " this hour"
+        : "";
+      return who + " · " + meta.route + " · " + meta.elapsed_ms + " ms" + fallback + runs;
+    }
+
+    function renderState(info) {
+      connected = Boolean(info.grok_bot_connected);
+      const runs = info.grok_bot_runs || { used: 0, limit: 0 };
+      const pending = info.grok_bot_pending ? " · waiting for a reply" : "";
+      const progress = info.grok_bot_progress ? " · " + info.grok_bot_progress : "";
+      state.textContent = (connected ? "Connected to Grok Bot" : "Local assistant")
+        + " · " + runs.used + " of " + runs.limit + " Grok Bot runs this hour"
+        + pending + progress;
+      state.className = connected ? "connected" : "";
+      grokButton.textContent = connected ? "Back to local" : "Connect to Grok Bot";
+    }
+
+    async function refreshConversation() {
+      const response = await fetch("/v1/conversations/" + encodeURIComponent(conversationId), { headers: headers() });
+      if (!response.ok) return;
+      const view = await response.json();
+      renderState(view);
+      const messages = view.messages || [];
+      if (messages.length > shown) {
+        for (const message of messages.slice(shown)) {
+          add(message.role === "user" ? "user" : "bot", message.content, message.source === "grok_bot" ? "Grok Bot" : "");
+        }
+        shown = messages.length;
+      }
+      if (view.grok_bot_pending) startPoll();
+      else stopPoll();
+    }
+
+    function startPoll() {
+      if (pollTimer) return;
+      pollTimer = setInterval(() => { refreshConversation().catch(() => {}); }, 1500);
+    }
+
+    function stopPoll() {
+      if (!pollTimer) return;
+      clearInterval(pollTimer);
+      pollTimer = 0;
+    }
+
+    async function ask(body) {
+      send.disabled = true;
+      grokButton.disabled = true;
+      const pending = add("bot", body.grok_bot_action ? "Working…" : "Working…");
+      try {
+        const response = await fetch("/v1/ask", {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify(body)
+        });
+        const data = await response.json();
+        pending.remove();
+        if (!response.ok) {
+          add("bot", data.error || "request failed");
+          return;
+        }
+        shown = 0;
+        log.replaceChildren();
+        await refreshConversation();
+        if (!data.metadata) add("bot", data.text, "");
+      } catch (error) {
+        pending.remove();
+        add("bot", "The assistant did not answer. Check that the service is running.");
+      } finally {
+        send.disabled = false;
+        grokButton.disabled = false;
+      }
+    }
+
+    grokButton.addEventListener("click", () => {
+      ask({
+        conversation_id: conversationId,
+        grok_bot_action: connected ? "disconnect" : "connect",
+        speech: document.getElementById("speech").checked,
+        private: document.getElementById("priv").checked
+      });
+    });
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const text = document.getElementById("text").value.trim();
+      if (!text) return;
+      document.getElementById("text").value = "";
+      await ask({
+        conversation_id: conversationId,
+        text,
+        route: document.getElementById("route").value,
+        speech: document.getElementById("speech").checked,
+        private: document.getElementById("priv").checked
+      });
+    });
+
+    fetch("/v1/status", { headers: headers() })
+      .then((response) => response.json())
+      .then((data) => {
+        renderState({
+          grok_bot_connected: false,
+          grok_bot_runs: data.grok_bot && data.grok_bot.runs,
+          grok_bot_pending: false
+        });
+      })
+      .catch(() => {});
+    refreshConversation().catch(() => {});
+  </script>
+</body>
+</html>

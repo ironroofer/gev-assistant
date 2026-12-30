@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Map console</title>
+  <style>
+    :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    html, body { height: 100%; }
+    body { margin: 0; background: #0b1014; color: #e7ecf1; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+    header { display: flex; gap: 12px; align-items: center; padding: 10px 14px; background: #121a21; flex-wrap: wrap; flex: 0 0 auto; }
+    header a { color: #9ecbff; }
+    #note { font-size: 0.85rem; opacity: 0.85; }
+    main { flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(320px, 0.9fr); min-height: 0; }
+    iframe { width: 100%; height: 100%; border: 0; background: #000; }
+    aside { display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow: hidden; min-height: 0; background: #10171d; }
+    #status { font-size: 0.85rem; flex: 0 0 auto; }
+    #answer { flex: 0 1 auto; min-height: min-content; max-height: 38%; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; background: #1c242d; padding: 10px; border-radius: 10px; }
+    #evidence { flex: 1 1 auto; min-height: 0; overflow: auto; }
+    .item { border-top: 1px solid #2a3642; padding: 8px 0; }
+    .kind { font-size: 0.75rem; letter-spacing: 0.04em; text-transform: uppercase; opacity: 0.75; }
+    .meta { font-size: 0.85rem; opacity: 0.8; }
+    form { display: flex; gap: 8px; flex: 0 0 auto; }
+    textarea { flex: 1; min-height: 52px; font-size: 16px; border-radius: 10px; border: 0; padding: 8px; }
+    button { font-size: 16px; border: 0; border-radius: 10px; padding: 8px 12px; cursor: pointer; }
+    button:disabled { opacity: 0.55; cursor: default; }
+    #mic.recording { background: #c93b3b; color: #fff; }
+    #mic.busy { background: #3b5b7a; color: #fff; }
+    #mic-status { font-size: 0.8rem; opacity: 0.8; flex: 0 0 auto; min-height: 1.1em; }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; grid-template-rows: 42vh minmax(0, 1fr); } }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Map console</strong>
+    <a id="full" href="#" target="_blank" rel="noreferrer">Open full God's Eye View</a>
+    <a href="/chat">Chat</a>
+    <span id="note">Embed mode does not report your own map drags or clicks. Follow-ups use the last view this console posted and the numbered evidence.</span>
+  </header>
+  <main>
+    <iframe id="gev" title="God's Eye View" allow="fullscreen"></iframe>
+    <aside>
+      <div id="status">Waiting for the globe.</div>
+      <div id="answer">Ask what we know. The map and first evidence appear before the full answer.</div>
+      <div id="evidence"></div>
+      <div id="mic-status"></div>
+      <form id="form">
+        <textarea id="text" placeholder="Jarvis, what do we know?" required></textarea>
+        <button id="mic" type="button" title="Click to talk (max 20s)">Talk</button>
+        <button id="send" type="submit">Ask</button>
+      </form>
+    </aside>
+  </main>
+  <script>
+    const conversationId = localStorage.getItem("console-cid") || "console";
+    localStorage.setItem("console-cid", conversationId);
+    const token = new URLSearchParams(location.search).get("token") || localStorage.getItem("token") || "";
+    if (token) localStorage.setItem("token", token);
+    const frame = document.getElementById("gev");
+    const evidenceEl = document.getElementById("evidence");
+    const answerEl = document.getElementById("answer");
+    const statusEl = document.getElementById("status");
+    const fullEl = document.getElementById("full");
+    const form = document.getElementById("form");
+    const textEl = document.getElementById("text");
+    let gevOrigin = "";
+    let ready = false;
+    let postedId = "";
+    let queued = null;
+    const listeners = [];
+
+    function headers() {
+      const out = { "content-type": "application/json" };
+      if (token) out.authorization = "Bearer " + token;
+      return out;
+    }
+
+    function formatTime(value) {
+      if (!value) return "";
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return String(value);
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "local";
+      return date.toLocaleString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      }) + " (" + zone + ")";
+    }
+
+    function localizeTimes(text) {
+      return String(text || "")
+        .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g, (iso) => formatTime(iso))
+        .replace(/\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{1,2} [A-Z][a-z]{2} \d{2,4} \d{2}:\d{2}:\d{2} (?:[+-]\d{4}|GMT|UTC)\b/g, (stamp) => formatTime(stamp));
+    }
+
+    function render(view) {
+      const display = view.display || {};
+      if (display.embed_url && frame.getAttribute("src") !== display.embed_url) {
+        gevOrigin = display.gev_origin;
+        frame.src = display.embed_url;
+      }
+      if (display.full_gev_url) fullEl.href = display.full_gev_url;
+      else fullEl.removeAttribute("href");
+      evidenceEl.innerHTML = "";
+      for (const item of display.evidence || []) {
+        const row = document.createElement("div");
+        row.className = "item";
+        const link = item.url ? ' <a href="' + item.url + '" target="_blank" rel="noreferrer">source</a>' : "";
+        row.innerHTML = '<div class="kind">' + item.n + " · " + item.kind + '</div><div></div><div class="meta"></div>';
+        row.children[1].textContent = item.title;
+        row.children[2].textContent = (item.source || "") + " · " + formatTime(item.time) + (item.detail ? " · " + localizeTimes(item.detail) : "");
+        if (item.url) row.children[2].insertAdjacentHTML("beforeend", link);
+        evidenceEl.appendChild(row);
+      }
+      if (display.pending && display.pending.id !== postedId) queued = display.pending;
+      if (ready && queued) postView(queued);
+      for (const listener of listeners) listener(view);
+    }
+
+    function postView(pending) {
+      if (!ready || !gevOrigin || !pending) return;
+      postedId = pending.id;
+      queued = null;
+      frame.contentWindow.postMessage({ type: "gev:view", id: pending.id, view: pending.view }, gevOrigin);
+    }
+
+    window.addEventListener("message", async (event) => {
+      if (!gevOrigin || event.origin !== gevOrigin) return;
+      if (event.data && event.data.type === "gev:ready") {
+        ready = true;
+        statusEl.textContent = "Globe ready.";
+        if (queued) postView(queued);
+      }
+      if (event.data && event.data.type === "gev:view-applied") {
+        await fetch("/v1/display/applied", {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({
+            conversation_id: conversationId,
+            id: event.data.id,
+            ok: event.data.ok === true,
+            steps: event.data.steps || [],
+            error: event.data.error || undefined,
+          }),
+        });
+        statusEl.textContent = event.data.ok ? "View applied." : "View did not fully apply.";
+      }
+    });
+
+    async function poll() {
+      try {
+        const response = await fetch("/v1/display/hello", {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({ conversation_id: conversationId }),
+        });
+        if (response.ok) render(await response.json());
+      } catch (error) {
+        statusEl.textContent = "Console could not reach the assistant.";
+      }
+    }
+
+    async function ask(text, options) {
+      const speech = Boolean(options && options.speech);
+      answerEl.textContent = "Working. The map and first evidence will show before the full answer.";
+      const pending = fetch("/v1/ask", {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({ conversation_id: conversationId, text: text, route: "local", speech: speech }),
+      });
+      const result = await pending;
+      const body = await result.json();
+      answerEl.textContent = localizeTimes(body.text || body.error || "No answer.");
+      if (window.GevConsole && typeof window.GevConsole.speak === "function") window.GevConsole.speak(answerEl.textContent);
+      await poll();
+      return body;
+    }
+
+
+    const micBtn = document.getElementById("mic");
+    const micStatus = document.getElementById("mic-status");
+    const MAX_CLIP_SECONDS = 20;
+    let recState = "idle";
+    let recStream = null;
+    let recCtx = null;
+    let recProc = null;
+    let recSource = null;
+    let recChunks = [];
+    let recSampleRate = 48000;
+    let recTimer = null;
+    let recStarted = 0;
+
+    function downsampleTo16k(chunks, inRate) {
+      let total = 0;
+      for (const c of chunks) total += c.length;
+      const merged = new Float32Array(total);
+      let off = 0;
+      for (const c of chunks) { merged.set(c, off); off += c.length; }
+      if (inRate === 16000) return merged;
+      const ratio = inRate / 16000;
+      const outLen = Math.max(1, Math.round(merged.length / ratio));
+      const out = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const start = Math.floor(i * ratio);
+        const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
+        let sum = 0;
+        let count = 0;
+        for (let j = start; j < end; j++) { sum += merged[j]; count++; }
+        out[i] = count ? sum / count : (merged[start] || 0);
+      }
+      return out;
+    }
+
+    function encodeWav16k(samples) {
+      const buf = new ArrayBuffer(44 + samples.length * 2);
+      const view = new DataView(buf);
+      const writeStr = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+      writeStr(0, "RIFF");
+      view.setUint32(4, 36 + samples.length * 2, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, 16000, true);
+      view.setUint32(28, 32000, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, "data");
+      view.setUint32(40, samples.length * 2, true);
+      for (let i = 0; i < samples.length; i++) {
+        const s = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      }
+      return new Blob([buf], { type: "audio/wav" });
+    }
+
+    function releaseMic() {
+      if (recTimer) { clearInterval(recTimer); recTimer = null; }
+      if (recProc) { try { recProc.disconnect(); } catch {} recProc = null; }
+      if (recSource) { try { recSource.disconnect(); } catch {} recSource = null; }
+      if (recCtx) { try { recCtx.close(); } catch {} recCtx = null; }
+      if (recStream) {
+        for (const track of recStream.getTracks()) track.stop();
+        recStream = null;
+      }
+    }
+
+    async function startRecording() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        micStatus.textContent = "Microphone capture is not available in this browser.";
+        return;
+      }
+      try {
+        recStream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+        });
+      } catch (err) {
+        const name = err && err.name ? err.name : "";
+        micStatus.textContent =
+          name === "NotAllowedError" || name === "PermissionDeniedError"
+            ? "Microphone permission was denied. Allow mic access in browser settings."
+            : name === "NotFoundError"
+              ? "No microphone was found."
+              : "Could not access the microphone.";
+        return;
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      recCtx = new AudioCtx();
+      recSampleRate = recCtx.sampleRate || 48000;
+      recSource = recCtx.createMediaStreamSource(recStream);
+      recProc = recCtx.createScriptProcessor(4096, 1, 1);
+      recChunks = [];
+      recProc.onaudioprocess = (ev) => {
+        if (recState !== "recording") return;
+        recChunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+      };
+      recSource.connect(recProc);
+      recProc.connect(recCtx.destination);
+      recState = "recording";
+      recStarted = Date.now();
+      micBtn.className = "recording";
+      micBtn.textContent = "Stop (0s)";
+      micStatus.textContent = "Recording… click Stop when done (max " + MAX_CLIP_SECONDS + "s).";
+      recTimer = setInterval(() => {
+        const sec = Math.floor((Date.now() - recStarted) / 1000);
+        micBtn.textContent = "Stop (" + sec + "s)";
+        if (sec >= MAX_CLIP_SECONDS) stopAndTranscribe();
+      }, 250);
+    }
+
+    async function stopAndTranscribe() {
+      if (recState !== "recording") return;
+      recState = "transcribing";
+      const chunks = recChunks;
+      const inRate = recSampleRate;
+      recChunks = [];
+      releaseMic();
+      micBtn.className = "busy";
+      micBtn.textContent = "Transcribing…";
+      micBtn.disabled = true;
+      micStatus.textContent = "Transcribing locally with Whisper…";
+      try {
+        const pcm = downsampleTo16k(chunks, inRate);
+        if (pcm.length < 2400) {
+          micStatus.textContent = "Clip too short. Hold or speak a bit longer.";
+          return;
+        }
+        const wav = encodeWav16k(pcm);
+        const h = { "content-type": "audio/wav" };
+        if (token) h.authorization = "Bearer " + token;
+        const res = await fetch("/v1/transcribe", { method: "POST", headers: h, body: wav });
+        const body = await res.json();
+        if (!res.ok) {
+          micStatus.textContent = body.error || "Transcription failed.";
+          return;
+        }
+        if (body.silent || !body.text) {
+          micStatus.textContent = "No speech detected.";
+          return;
+        }
+        micStatus.textContent = "Heard (" + (body.elapsed_ms / 1000).toFixed(1) + "s): " + body.text;
+        textEl.value = "";
+        await ask(body.text, { speech: false });
+      } catch {
+        micStatus.textContent = "Could not reach the transcription endpoint.";
+      } finally {
+        recState = "idle";
+        micBtn.disabled = false;
+        micBtn.className = "";
+        micBtn.textContent = "Talk";
+      }
+    }
+
+    micBtn.addEventListener("click", () => {
+      if (recState === "idle") startRecording();
+      else if (recState === "recording") stopAndTranscribe();
+    });
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const text = textEl.value.trim();
+      if (!text) return;
+      textEl.value = "";
+      ask(text);
+    });
+
+    window.GevConsole = {
+      ask: ask,
+      onUpdate: function (listener) { listeners.push(listener); },
+      speak: null,
+    };
+
+    poll();
+    setInterval(poll, 300);
+  </script>
+</body>
+</html>

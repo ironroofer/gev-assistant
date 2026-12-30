@@ -1,0 +1,11 @@
+{
+  "bind": "192.0.2.10",
+  "port": 8443,
+  "allow_ips": ["192.0.2.20"],
+  "upstream_host": "127.0.0.1",
+  "upstream_port": 8081,
+  "model": "your-local-model-id",
+  "key_file": "relay.key",
+  "cert_file": "relay.crt",
+  "token_file": "token"
+}
